@@ -1,0 +1,4 @@
+.build/
+.swiftpm/
+*.xcodeproj
+feuz-preview.png
