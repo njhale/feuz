@@ -47,6 +47,39 @@ enum Palette {
         return (Double(value >> 16 & 0xff) / 255, Double(value >> 8 & 0xff) / 255, Double(value & 0xff) / 255)
     }
 
+    // hex(hue:) returns the "#rrggbb" color at a point on the New Timer color slider, from 0 to 1 around
+    // the color wheel.
+    // Colors come from OKLCH at a fixed lightness and chroma, so every hue looks equally bright and the
+    // white labels read on all of them. Where a hue at that chroma falls outside sRGB, the chroma is
+    // lowered until it fits.
+    static func hex(hue: Double) -> String {
+        let angle = hue * 2 * .pi
+        var chroma = 0.18
+        var rgb = oklabToLinearSRGB(l: 0.68, a: chroma * cos(angle), b: chroma * sin(angle))
+        while chroma > 0, !(rgb.r >= 0 && rgb.r <= 1 && rgb.g >= 0 && rgb.g <= 1 && rgb.b >= 0 && rgb.b <= 1) {
+            chroma -= 0.004
+            rgb = oklabToLinearSRGB(l: 0.68, a: chroma * cos(angle), b: chroma * sin(angle))
+        }
+        func channel(_ linear: Double) -> Int {
+            let c = min(1, max(0, linear))
+            let encoded = c <= 0.0031308 ? 12.92 * c : 1.055 * pow(c, 1 / 2.4) - 0.055
+            return Int((encoded * 255).rounded())
+        }
+        return String(format: "#%02x%02x%02x", channel(rgb.r), channel(rgb.g), channel(rgb.b))
+    }
+
+    // oklabToLinearSRGB is Björn Ottosson's OKLab to linear sRGB conversion.
+    private static func oklabToLinearSRGB(l: Double, a: Double, b: Double) -> (r: Double, g: Double, b: Double) {
+        let l1 = pow(l + 0.3963377774 * a + 0.2158037573 * b, 3)
+        let m1 = pow(l - 0.1055613458 * a - 0.0638541728 * b, 3)
+        let s1 = pow(l - 0.0894841775 * a - 1.2914855480 * b, 3)
+        return (
+            4.0767416621 * l1 - 3.3077115913 * m1 + 0.2309699292 * s1,
+            -1.2684380046 * l1 + 2.6097574011 * m1 - 0.3413193965 * s1,
+            -0.0041960863 * l1 - 0.7034186147 * m1 + 1.7076147010 * s1
+        )
+    }
+
     // autoPick chooses a color for a new bar and returns the cursor for the next pick.
     // It walks the palette from the cursor, skipping colors already on screen, and only repeats one
     // when they're all taken. Gray, the last entry, is never picked automatically.

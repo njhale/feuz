@@ -7,6 +7,8 @@ struct FeuzError: Error, CustomStringConvertible {
 
 // Bar is one named countdown. Its progress is derived from start and duration, so nothing needs to
 // tick it forward. Restarting a bar gives it a new id, which resets the overlay's finish state.
+// A paused bar is frozen at pausedAt; resuming pushes start forward by the time spent paused.
+// A finished bar rings until it's silenced, and stays until it's removed.
 struct Bar: Codable, Identifiable, Equatable {
     var id: String
     var name: String
@@ -14,16 +16,16 @@ struct Bar: Codable, Identifiable, Equatable {
     var start: Date
     var duration: TimeInterval
     var sound: String?
-    var sticky: Bool
+    var pausedAt: Date?
+    var silenced = false
 
-    init(id: String, name: String, color: String, start: Date, duration: TimeInterval, sound: String?, sticky: Bool = false) {
+    init(id: String, name: String, color: String, start: Date, duration: TimeInterval, sound: String?) {
         self.id = id
         self.name = name
         self.color = color
         self.start = start
         self.duration = duration
         self.sound = sound
-        self.sticky = sticky
     }
 
     // Optional fields fall back to defaults so a hand-edited or older board still loads.
@@ -35,19 +37,26 @@ struct Bar: Codable, Identifiable, Equatable {
         start = try c.decode(Date.self, forKey: .start)
         duration = try c.decode(TimeInterval.self, forKey: .duration)
         sound = try c.decodeIfPresent(String.self, forKey: .sound)
-        sticky = try c.decodeIfPresent(Bool.self, forKey: .sticky) ?? false
+        pausedAt = try c.decodeIfPresent(Date.self, forKey: .pausedAt)
+        silenced = try c.decodeIfPresent(Bool.self, forKey: .silenced) ?? false
     }
 
     var end: Date { start.addingTimeInterval(duration) }
+    var isPaused: Bool { pausedAt != nil }
 
-    func remaining(at now: Date) -> TimeInterval { max(0, end.timeIntervalSince(now)) }
+    // clock is the bar's own time: now, or the moment it was paused.
+    private func clock(_ now: Date) -> Date { pausedAt.map { min($0, now) } ?? now }
+
+    func remaining(at now: Date) -> TimeInterval { max(0, end.timeIntervalSince(clock(now))) }
+
+    func elapsed(at now: Date) -> TimeInterval { duration - remaining(at: now) }
 
     func fraction(at now: Date) -> Double {
         guard duration > 0 else { return 0 }
         return min(1, max(0, remaining(at: now) / duration))
     }
 
-    func isDone(at now: Date) -> Bool { now >= end }
+    func isDone(at now: Date) -> Bool { clock(now) >= end }
 }
 
 enum Anchor: String, Codable, CaseIterable {
@@ -107,11 +116,41 @@ struct Placement: Codable, Equatable {
     var growsDown: Bool
 }
 
+// Settings are the preferences chosen from the menu bar.
+struct Settings: Codable, Equatable {
+    // Alert sound for bars started without an explicit --sound: a name, a file path, or "none".
+    var sound = Sounds.defaultName
+    // Show the time left on the next bar to finish beside the menu bar icon.
+    var menuBarTime = true
+    // How opaque bars are while the mouse isn't over them.
+    var opacity = Settings.defaultOpacity
+    // How big bars are, relative to their normal size. Hovering a bar and pressing + or - changes it.
+    var scale = 1.0
+
+    static let defaultOpacity = 0.5
+    static let opacityRange = 0.2...1.0
+    static let scaleRange = 0.8...1.6
+    static let scaleStep = 0.1
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sound = try c.decodeIfPresent(String.self, forKey: .sound) ?? Sounds.defaultName
+        menuBarTime = try c.decodeIfPresent(Bool.self, forKey: .menuBarTime) ?? true
+        let opacity = try c.decodeIfPresent(Double.self, forKey: .opacity) ?? Settings.defaultOpacity
+        self.opacity = min(Settings.opacityRange.upperBound, max(Settings.opacityRange.lowerBound, opacity))
+        let scale = try c.decodeIfPresent(Double.self, forKey: .scale) ?? 1
+        self.scale = min(Settings.scaleRange.upperBound, max(Settings.scaleRange.lowerBound, scale))
+    }
+}
+
 struct Board: Codable, Equatable {
     var bars: [Bar] = []
     var anchor: Anchor = .topRight
     // Set when the user drags the stack; overrides anchor until a corner is chosen again.
     var placement: Placement?
+    var settings = Settings()
     var colorCursor = 0
 
     init() {}
@@ -122,6 +161,7 @@ struct Board: Codable, Equatable {
         bars = try c.decodeIfPresent([Bar].self, forKey: .bars) ?? []
         anchor = (try? c.decode(Anchor.self, forKey: .anchor)) ?? .topRight
         placement = (try? c.decodeIfPresent(Placement.self, forKey: .placement)) ?? nil
+        settings = (try? c.decodeIfPresent(Settings.self, forKey: .settings)) ?? Settings()
         colorCursor = try c.decodeIfPresent(Int.self, forKey: .colorCursor) ?? 0
     }
 

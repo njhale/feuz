@@ -8,9 +8,10 @@ enum Skill {
     # feuz: floating countdown bars
 
     `feuz` draws each countdown as a colored, named bar stacked in a corner of the
-    user's screen, above every window. The bar empties as time runs out. At zero it
-    glows, shows a checkmark, and plays an alert sound, then fades away after a few
-    seconds (or stays, with `--sticky`). The user can drag the stack anywhere.
+    user's screen, above every window. The bar empties as time runs out, chiming and
+    its color burning toward red at each quarter. At zero it keeps ringing until the
+    user clicks it, and stays on screen until they click Done (or it's removed). The user can drag the stack anywhere and
+    also starts bars from the Feuz menu bar item; those show up in `feuz list` too.
     Commands return immediately; nothing needs to wait or poll.
 
     ## Start a bar
@@ -19,7 +20,7 @@ enum Skill {
     feuz start 25m "Deep work"
     feuz start 90s Tea --color green
     feuz start @15:30 "Standup" --sound Hero
-    feuz start 10m "Check the deploy" --sticky
+    feuz start 10m "Check the deploy"
     feuz start 45m "Laundry" --silent --top
     ```
 
@@ -29,19 +30,21 @@ enum Skill {
     - Starting a bar with an existing name restarts it in place.
     - Options: `--color` (`blue`, `pink`, `green`, `orange`, `purple`, `cyan`,
       `yellow`, `red`, `mint`, `indigo`, `gray`, or `#rrggbb`; picked automatically
-      if omitted), `--sound <name|file|none>` (default `Glass`; `feuz sounds` lists
-      names), `--silent`, `--sticky` (keep the finished bar until removed), `--top`
-      (insert at the top instead of the bottom).
+      if omitted), `--sound <name|file|none>` (defaults to the sound the user picked
+      in the menu bar; `feuz sounds` lists names), `--silent`, `--top` (insert at the
+      top instead of the bottom).
 
     ## Inspect, remove, reorder
 
     ```bash
     feuz list                 # human-readable, top to bottom
-    feuz list --json          # position, id, name, color, remaining_seconds, ends_at, done, sticky, sound
+    feuz list --json          # position, id, name, color, duration_seconds, remaining_seconds, ends_at, done, paused, sound
     feuz rm Tea               # remove by name (case-insensitive, unique prefix ok) or position (1 = top)
     feuz rm 2 "Deep work"     # several at once
     feuz clear                # remove every bar
     feuz clear --done         # remove only finished bars
+    feuz pause Tea            # freeze a bar; `feuz resume Tea` continues it
+    feuz history              # every timer started, grouped by day, newest first (--json for data)
     feuz move Tea top         # top | bottom | up | down | <position>
     feuz position bottom-right   # snap to a corner: top-left | top | top-right | bottom-left | bottom | bottom-right
     ```
@@ -54,7 +57,10 @@ enum Skill {
       started unless the user asks otherwise. Check `feuz list` first if unsure.
     - Don't run `feuz position` unless asked; it discards the spot the user dragged
       the bars to.
-    - Use `--sticky` when the user must notice the finish even if they step away.
+    - A finished bar rings until the user clicks it, so don't remove one the user
+      hasn't seen unless they ask; `feuz clear --done` dismisses all finished bars.
+    - To redo a past timer ("same as yesterday's standup"), find it with
+      `feuz history` and start it again with the same name and duration.
     - Use `--silent` if the user asked for no sound.
     - After starting a bar, tell the user its name and when it ends (the command
       prints both).

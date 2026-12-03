@@ -1,7 +1,7 @@
 import Foundation
 
 public enum FeuzCLI {
-    static let version = "0.1.0"
+    static let version = "0.2.0"
 
     public static func main(_ argv: [String]) -> Int32 {
         do {
@@ -14,7 +14,12 @@ public enum FeuzCLI {
     }
 
     static func run(_ argv: [String]) throws {
-        guard let command = argv.first else {
+        // Older macOS versions pass a -psn_ argument when launching an app from Finder.
+        guard let command = argv.first(where: { !$0.hasPrefix("-psn") }) else {
+            // Launched as Feuz.app (Finder, Spotlight, login item) rather than from a shell.
+            if CommandLine.arguments[0].contains(".app/Contents/MacOS/") {
+                MainActor.assumeIsolated { OverlayController(persistent: true, interactive: true).run() }
+            }
             print(usage)
             return
         }
@@ -28,14 +33,21 @@ public enum FeuzCLI {
         case "list", "ls": try list(rest)
         case "rm", "remove", "stop", "delete": try remove(rest)
         case "clear": try clear(rest)
+        case "pause": try pause(rest, true)
+        case "resume", "unpause": try pause(rest, false)
+        case "history": try history(rest)
         case "move", "mv": try move(rest)
         case "position", "pos": try position(rest)
         case "colors", "colours": colors()
         case "sounds": sounds()
         case "skill": try skill(rest)
         case "quit": quit()
-        case "overlay": MainActor.assumeIsolated { OverlayController().run() }
-        case "_render": try MainActor.assumeIsolated { try Snapshot.render(to: rest.first ?? "feuz.png", finish: rest.contains("finish")) }
+        case "overlay":
+            // The installed app stays in the menu bar; a dev build exits once it's idle.
+            let persistent = OverlayProcess.isBundled || rest.contains("--stay")
+            MainActor.assumeIsolated { OverlayController(persistent: persistent, interactive: false).run() }
+        case "_render": try MainActor.assumeIsolated { try Snapshot.render(to: rest.first ?? "feuz.png", what: rest.dropFirst().first ?? "bars") }
+        case "_icon": try MainActor.assumeIsolated { try Icons.writeIconset(to: URL(fileURLWithPath: rest.first ?? "AppIcon.iconset")) }
         case "help", "-h", "--help": print(usage)
         case "version", "--version", "-v": print("feuz \(version)")
         default: throw FeuzError("unknown command \"\(command)\" (see `feuz help`)")
@@ -47,7 +59,7 @@ public enum FeuzCLI {
     // start adds a bar, or restarts the bar with the same name in place, then makes sure the overlay
     // is running to show it.
     private static func start(_ argv: [String]) throws {
-        let args = try Args(argv, values: ["color", "sound"], flags: ["silent", "sticky", "top"], short: ["c": "color", "s": "sound"])
+        let args = try Args(argv, values: ["color", "sound"], flags: ["silent", "top"], short: ["c": "color", "s": "sound"])
         var words = args.positional
         let now = Date()
 
@@ -79,32 +91,18 @@ public enum FeuzCLI {
             }
             return color
         }
-        let sound = args.flags.contains("silent") ? nil : try Sounds.resolve(args.values["sound"] ?? Sounds.defaultName)
-        let sticky = args.flags.contains("sticky")
-        let toTop = args.flags.contains("top")
-
-        let (bar, restarted) = try Store.update { board -> (Bar, Bool) in
-            var bar = Bar(id: newID(), name: name, color: color ?? "", start: now, duration: duration, sound: sound, sticky: sticky)
-            if let i = board.bars.firstIndex(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
-                // Restart in place, keeping the original name's casing and its color unless one was given.
-                bar.name = board.bars[i].name
-                if color == nil { bar.color = board.bars[i].color }
-                board.bars[i] = bar
-                if toTop { board.move(i, to: .top) }
-                return (bar, true)
-            }
-            if color == nil {
-                let pick = Palette.autoPick(cursor: board.colorCursor, used: Set(board.bars.map(\.color)))
-                bar.color = pick.color
-                board.colorCursor = pick.cursor
-            }
-            if toTop {
-                board.bars.insert(bar, at: 0)
-            } else {
-                board.bars.append(bar)
-            }
-            return (bar, false)
+        let sound: String?
+        if args.flags.contains("silent") {
+            sound = nil
+        } else if let requested = args.values["sound"] {
+            sound = try Sounds.resolve(requested)
+        } else {
+            sound = Timers.defaultSound()
         }
+
+        let (bar, restarted) = try Timers.start(
+            name: name, duration: duration, color: color, sound: sound, top: args.flags.contains("top"), now: now
+        )
         try OverlayProcess.ensureRunning()
         print("\(restarted ? "restarted" : "started") \"\(bar.name)\" · \(formatClock(duration)) · ends \(formatEnd(bar.end, now: now))")
     }
@@ -132,7 +130,7 @@ public enum FeuzCLI {
             let name = bar.name.count > nameWidth ? String(bar.name.prefix(nameWidth - 1)) + "…" : bar.name.padding(toLength: nameWidth, withPad: " ", startingAt: 0)
             let time = done ? "done" : formatClock(bar.remaining(at: now))
             var tags = [bar.color]
-            if bar.sticky { tags.append("sticky") }
+            if bar.isPaused { tags.append("paused") }
             if bar.sound == nil { tags.append("silent") }
             let position = String(i + 1).leftPad(2)
             print("\(position)  \(name)  \(Term.meter(bar.fraction(at: now), color: bar.color))  \(time.leftPad(8))  \(Term.dim(tags.joined(separator: " ")))")
@@ -146,16 +144,8 @@ public enum FeuzCLI {
         }
         guard !args.positional.isEmpty else { throw FeuzError("usage: feuz rm <bar>... (name or position)") }
         let removed = try Store.update { board -> [String] in
-            // `rm Deep work` should remove "Deep work" rather than look for "Deep" and "work".
-            let indices: [Int]
-            let joined = args.positional.joined(separator: " ")
-            if args.positional.count > 1, let i = board.bars.firstIndex(where: { $0.name.caseInsensitiveCompare(joined) == .orderedSame }) {
-                indices = [i]
-            } else {
-                indices = try args.positional.map { try board.index(of: $0) }
-            }
             // Resolve everything before removing anything so positions don't shift underneath us.
-            let ids = Set(indices.map { board.bars[$0].id })
+            let ids = Set(try resolve(args.positional, in: board).map { board.bars[$0].id })
             let names = board.bars.filter { ids.contains($0.id) }.map(\.name)
             board.bars.removeAll { ids.contains($0.id) }
             return names
@@ -163,15 +153,60 @@ public enum FeuzCLI {
         print("removed " + removed.map { "\"\($0)\"" }.joined(separator: ", "))
     }
 
+    // resolve turns bar references into indices. `rm Deep work` should find "Deep work" rather than
+    // look for "Deep" and "work", so several words that together name a bar count as one reference.
+    private static func resolve(_ refs: [String], in board: Board) throws -> [Int] {
+        let joined = refs.joined(separator: " ")
+        if refs.count > 1, let i = board.bars.firstIndex(where: { $0.name.caseInsensitiveCompare(joined) == .orderedSame }) {
+            return [i]
+        }
+        return try refs.map { try board.index(of: $0) }
+    }
+
+    // pause pauses or resumes bars by name or position. Finished bars are skipped.
+    private static func pause(_ argv: [String], _ paused: Bool) throws {
+        let args = try Args(argv)
+        let verb = paused ? "pause" : "resume"
+        guard !args.positional.isEmpty else { throw FeuzError("usage: feuz \(verb) <bar>... (name or position)") }
+        let board = Store.read()
+        let bars = try resolve(args.positional, in: board).map { board.bars[$0] }
+        for bar in bars {
+            guard try Timers.pause(id: bar.id, paused) != nil else {
+                print("\"\(bar.name)\" is already done")
+                continue
+            }
+            print("\(paused ? "paused" : "resumed") \"\(bar.name)\" · \(formatClock(bar.remaining(at: Date()))) left")
+        }
+    }
+
+    // history prints every timer started, grouped by day with the newest first, or the raw entries as JSON.
+    private static func history(_ argv: [String]) throws {
+        let args = try Args(argv, flags: ["json"])
+        let entries = History.read()
+        if args.flags.contains("json") {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            encoder.keyEncodingStrategy = .convertToSnakeCase
+            encoder.dateEncodingStrategy = .iso8601
+            print(String(decoding: try encoder.encode(entries), as: UTF8.self))
+            return
+        }
+        guard !entries.isEmpty else {
+            print("no timers yet")
+            return
+        }
+        for (i, day) in History.days(entries).enumerated() {
+            print((i == 0 ? "" : "\n") + History.dayTitle(day.day))
+            for entry in day.entries {
+                let time = entry.startedAt.formatted(date: .omitted, time: .shortened)
+                print("  \(time.leftPad(8))  \(entry.name)  \(Term.dim(formatSpan(entry.duration)))")
+            }
+        }
+    }
+
     private static func clear(_ argv: [String]) throws {
         let args = try Args(argv, flags: ["done"])
-        let onlyDone = args.flags.contains("done")
-        let now = Date()
-        let count = try Store.update { board -> Int in
-            let before = board.bars.count
-            board.bars.removeAll { !onlyDone || $0.isDone(at: now) }
-            return before - board.bars.count
-        }
+        let count = try Timers.clear(onlyDone: args.flags.contains("done"))
         print("removed \(count) bar\(count == 1 ? "" : "s")")
     }
 
@@ -222,8 +257,9 @@ public enum FeuzCLI {
     }
 
     private static func sounds() {
+        let current = Store.read().settings.sound
         for name in Sounds.available() {
-            print(name == Sounds.defaultName ? "\(name) \(Term.dim("(default)"))" : name)
+            print(name == current ? "\(name) \(Term.dim("(default)"))" : name)
         }
         print(Term.dim("…or a path to a sound file, or none"))
     }
@@ -253,23 +289,20 @@ public enum FeuzCLI {
         print(OverlayProcess.stop() ? "overlay stopped" : "overlay is not running")
     }
 
-    private static func newID() -> String {
-        String(UUID().uuidString.prefix(8)).lowercased()
-    }
-
     static let usage = """
     feuz — floating countdown bars for macOS
 
     USAGE
       feuz start <duration> <name> [options]   start (or restart) a named countdown
           -c, --color <color>    \(Palette.colors.map(\.name).joined(separator: ", ")), or #rrggbb
-          -s, --sound <sound>    alert sound (see `feuz sounds`), a sound file, or none (default: \(Sounds.defaultName))
+          -s, --sound <sound>    alert sound (see `feuz sounds`), a sound file, or none (default: set in the menu bar, else \(Sounds.defaultName))
               --silent           no sound
-              --sticky           keep the bar after it finishes until it is removed
               --top              put the bar at the top of the stack
       feuz list [--json]                       show bars, top to bottom
       feuz rm <bar>...                         remove bars
       feuz clear [--done]                      remove all bars, or only finished ones
+      feuz pause <bar>...                      pause bars (feuz resume to continue)
+      feuz history [--json]                    list every timer started, newest first
       feuz move <bar> <top|bottom|up|down|N>   reorder a bar
       feuz position [<where>]                  show or set where bars appear:
                                                \(Anchor.allCases.map(\.rawValue).joined(separator: ", "))
@@ -277,7 +310,7 @@ public enum FeuzCLI {
       feuz sounds                              list alert sounds
       feuz skill install [--dir <dir>]         install the agent skill (default: ~/.claude/skills)
       feuz skill show                          print the agent skill
-      feuz quit                                stop the overlay (bars are kept)
+      feuz quit                                quit the overlay and menu bar app (bars are kept)
 
     DURATIONS
       90s  5m  1h30m  1.5h  "2 min"  25 (a bare number means minutes)
@@ -298,7 +331,7 @@ private struct ListItem: Encodable {
     let remainingSeconds: Double
     let endsAt: Date
     let done: Bool
-    let sticky: Bool
+    let paused: Bool
     let sound: String?
 
     init(position: Int, bar: Bar, now: Date) {
@@ -308,9 +341,10 @@ private struct ListItem: Encodable {
         color = bar.color
         durationSeconds = bar.duration
         remainingSeconds = (bar.remaining(at: now) * 10).rounded() / 10
-        endsAt = bar.end
+        // A paused bar's end keeps moving, so report when it would end if resumed now.
+        endsAt = now.addingTimeInterval(bar.remaining(at: now))
         done = bar.isDone(at: now)
-        sticky = bar.sticky
+        paused = bar.isPaused
         sound = bar.sound
     }
 }

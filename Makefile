@@ -1,8 +1,11 @@
 PREFIX ?= $(HOME)/.local
 BINDIR ?= $(PREFIX)/bin
+APPDIR ?= $(HOME)/Applications
 SKILLS_DIR ?= $(HOME)/.claude/skills
 
-.PHONY: build test install uninstall preview clean
+BUNDLE = .build/Feuz.app
+
+.PHONY: build test app install uninstall preview clean
 
 build:
 	swift build -c release
@@ -10,20 +13,38 @@ build:
 test:
 	swift test
 
-install: build
-	install -d "$(BINDIR)"
+# Feuz.app wraps the same binary as the CLI; launched as an app it runs the menu bar item and overlay.
+app: build
+	rm -rf $(BUNDLE) .build/AppIcon.iconset
+	.build/release/feuz _icon .build/AppIcon.iconset >/dev/null
+	mkdir -p $(BUNDLE)/Contents/MacOS $(BUNDLE)/Contents/Resources
+	iconutil -c icns .build/AppIcon.iconset -o $(BUNDLE)/Contents/Resources/AppIcon.icns
+	cp App/Info.plist $(BUNDLE)/Contents/Info.plist
+	cp .build/release/feuz $(BUNDLE)/Contents/MacOS/feuz
+	codesign --force --sign - $(BUNDLE)
+
+# Installs Feuz.app, links the CLI to the binary inside it, installs the agent skill, and opens the app.
+install: app
 	-@"$(BINDIR)/feuz" quit >/dev/null 2>&1
-	install -m 755 .build/release/feuz "$(BINDIR)/feuz"
+	mkdir -p "$(APPDIR)" "$(BINDIR)"
+	rm -rf "$(APPDIR)/Feuz.app"
+	cp -R $(BUNDLE) "$(APPDIR)/Feuz.app"
+	ln -sf "$(APPDIR)/Feuz.app/Contents/MacOS/feuz" "$(BINDIR)/feuz"
 	"$(BINDIR)/feuz" skill install --dir "$(SKILLS_DIR)"
+	open "$(APPDIR)/Feuz.app"
 	@case ":$$PATH:" in *":$(BINDIR):"*) ;; *) echo "note: add $(BINDIR) to your PATH" ;; esac
 
 uninstall:
 	-@"$(BINDIR)/feuz" quit >/dev/null 2>&1
 	rm -f "$(BINDIR)/feuz"
-	rm -rf "$(SKILLS_DIR)/feuz"
+	rm -rf "$(APPDIR)/Feuz.app" "$(SKILLS_DIR)/feuz"
 
 preview: build
-	.build/release/feuz _render feuz-preview.png
+	.build/release/feuz _render feuz-preview.png bars
+	.build/release/feuz _render feuz-burn.png burn
+	.build/release/feuz _render feuz-icon.png icon
+	.build/release/feuz _render feuz-panel.png panel
+	.build/release/feuz _render feuz-history.png history
 
 clean:
 	rm -rf .build

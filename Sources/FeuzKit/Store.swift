@@ -18,6 +18,7 @@ enum Store {
     static var overlayLockURL: URL { dir.appendingPathComponent("overlay.lock") }
     static var pidURL: URL { dir.appendingPathComponent("overlay.pid") }
     static var logURL: URL { dir.appendingPathComponent("overlay.log") }
+    static var historyURL: URL { dir.appendingPathComponent("history.jsonl") }
 
     private static let encoder: JSONEncoder = {
         let encoder = JSONEncoder()

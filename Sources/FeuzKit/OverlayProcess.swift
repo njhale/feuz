@@ -22,13 +22,8 @@ enum OverlayProcess {
     }
 
     // stop sends SIGTERM to the overlay and waits up to 2s for its lock to be released.
-    // The pid file is only trusted while the lock is held, so we never signal a reused pid.
     static func stop() -> Bool {
-        guard Store.overlayRunning(),
-              let text = try? String(contentsOf: Store.pidURL, encoding: .utf8),
-              let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines))
-        else { return false }
-        kill(pid, SIGTERM)
+        guard signal(SIGTERM) else { return false }
         for _ in 0..<40 where Store.overlayRunning() {
             usleep(50_000)
         }
@@ -61,6 +56,22 @@ enum OverlayProcess {
         var pid: pid_t = 0
         let rc = posix_spawn(&pid, exe, &actions, &attr, argv, environ)
         guard rc == 0 else { throw FeuzError("cannot start the overlay: \(String(cString: strerror(rc)))") }
+    }
+
+    // isBundled reports whether this binary lives inside Feuz.app, even when run through the CLI symlink.
+    static var isBundled: Bool {
+        executablePath()?.contains(".app/Contents/MacOS/") ?? false
+    }
+
+    // signal sends sig to the running overlay. It only trusts the pid file while the overlay holds its
+    // lock, so it never signals a reused pid.
+    @discardableResult
+    static func signal(_ sig: Int32) -> Bool {
+        guard Store.overlayRunning(),
+              let text = try? String(contentsOf: Store.pidURL, encoding: .utf8),
+              let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        else { return false }
+        return kill(pid, sig) == 0
     }
 
     // executablePath returns the resolved path of the running binary.

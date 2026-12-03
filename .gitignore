@@ -1,4 +1,9 @@
+.claude/
 .build/
 .swiftpm/
 *.xcodeproj
 feuz-preview.png
+feuz-icon.png
+feuz-panel.png
+feuz-history.png
+feuz-burn.png
