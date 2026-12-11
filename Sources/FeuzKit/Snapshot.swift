@@ -2,16 +2,19 @@ import AppKit
 import SwiftUI
 
 // Snapshot renders feuz's visuals to a PNG for checking the design without opening any windows.
-// It backs the hidden `feuz _render <path> [bars|icon|panel|history|burn]` command used by `make preview`:
+// It backs the hidden `feuz _render <path> [bars|icon|panel|history|burn|demo]` command used by
+// `make preview` and `make demo`:
 // - bars: every bar state on a dark and a light background (animations can't be captured; these are
 //   stills)
 // - icon: the app icon and the menu bar icon in light and dark menu bars
 // - panel: each step of the New Timer wizard over light and dark backdrops
 // - history: the history panel with a few days of sample timers
 // - burn: every palette color through its burn-down stages, to check each one visibly shifts
+// - demo: the README's animated demo, as numbered PNG frames in the folder at path (see Demo)
 @MainActor
 enum Snapshot {
     static func render(to path: String, what: String) throws {
+        if what == "demo" { return try Demo.render(to: path) }
         let image: NSBitmapImageRep?
         switch what {
         case "bars": image = renderSwiftUI(states())

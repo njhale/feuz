@@ -1,5 +1,7 @@
 # feuz
 
+<img src="docs/demo.gif" width="380" alt="Starting a timer from the CLI: a Tea bar appears under two others, chimes and burns from green to ember through its quarters, counts down, then rings until Done is clicked">
+
 Named countdown bars that float above every window on macOS. Each bar burns
 down: at every quarter it chimes (once, twice, then three times), its color
 burns a step from its own color toward ember red, and it gives a soft pulse; the
@@ -94,4 +96,5 @@ so the skill tells them to retry outside the sandbox if a command fails there.
 make test       # unit tests
 make app        # build .build/Feuz.app
 make preview    # render the bars, burn-down colors, icon, New Timer panel, and history to PNGs
+make demo       # render docs/demo.gif (needs ffmpeg)
 ```

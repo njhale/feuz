@@ -426,9 +426,21 @@ final class TrackView: NSView {
         return context.makeImage()!
     }
 
+    // live builds a track already animating, as if now fell at mediaTime, and hands back its layers for
+    // rendering frames offline (see Demo).
+    static func live(_ state: TrackState, at now: Date, mediaTime: CFTimeInterval) -> CALayer {
+        let size = CGSize(width: state.size.width + 2 * margin, height: state.size.height + 2 * margin)
+        let view = TrackView(frame: CGRect(origin: .zero, size: size))
+        view.build(state, now: now, animated: true, pixelScale: 2, mediaTime: mediaTime)
+        view.content.removeFromSuperlayer()
+        return view.content
+    }
+
     // build sets the track up as it stands at now, then, if animated, schedules everything still to
-    // come.
-    private func build(_ state: TrackState, now: Date, animated: Bool, pixelScale: CGFloat) {
+    // come, timed from mediaTime (the current media time unless given).
+    private func build(
+        _ state: TrackState, now: Date, animated: Bool, pixelScale: CGFloat, mediaTime: CFTimeInterval? = nil
+    ) {
         built = (state, bounds.size)
         let bar = state.bar
         let s = state.scale
@@ -482,7 +494,7 @@ final class TrackView: NSView {
         guard animated, !bar.isPaused else { return }
 
         // Schedule what's to come, timed from the bar's own clock.
-        let t0 = content.convertTime(CACurrentMediaTime(), from: nil)
+        let t0 = mediaTime ?? content.convertTime(CACurrentMediaTime(), from: nil)
         let elapsed = bar.elapsed(at: now)
         func at(_ point: TimeInterval) -> CFTimeInterval { t0 + max(0, point - elapsed) }
         let end = at(bar.duration)

@@ -5,7 +5,7 @@ SKILLS_DIR ?= $(HOME)/.claude/skills
 
 BUNDLE = .build/Feuz.app
 
-.PHONY: build test app install uninstall preview clean
+.PHONY: build test app install uninstall preview demo clean
 
 build:
 	swift build -c release
@@ -45,6 +45,15 @@ preview: build
 	.build/release/feuz _render feuz-icon.png icon
 	.build/release/feuz _render feuz-panel.png panel
 	.build/release/feuz _render feuz-history.png history
+
+# Renders the README's demo offscreen, frame by frame, and encodes it with ffmpeg.
+demo: build
+	rm -rf .build/demo
+	.build/release/feuz _render .build/demo demo
+	mkdir -p docs
+	ffmpeg -loglevel error -y -framerate 20 -i .build/demo/%04d.png \
+		-vf "split[a][b];[a]palettegen=stats_mode=full[p];[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle" \
+		-loop 0 docs/demo.gif
 
 clean:
 	rm -rf .build
